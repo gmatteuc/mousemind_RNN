@@ -1,0 +1,14 @@
+# Core dependencies
+numpy>=1.20
+scipy>=1.7
+matplotlib>=3.4
+torch>=1.9
+scikit-learn>=1.0
+pyyaml>=5.4
+
+# Development dependencies
+pytest>=7.0
+pytest-cov>=3.0
+black>=22.0
+isort>=5.10
+flake8>=4.0

@@ -1,0 +1,2641 @@
+
+Hai detto:
+I have a modeling project in which I'm trying to model the licking behavior of mice over trials for several behavioral sessions in a perceptual decision making task in which the behavior is fully described by 3 curves of conditional lick probability (for go and no-go stimulus and spontaneous licking) at each trial of each session ... typically I represent it as smoothed event probability curves looking a bit like noisy sigmoids going to zero one after the other roughly (first spont than bongo thang go) . I model this as a q learning agent learning to predict water rewars and timeout punishment for each action discounting reward depending on it's thirst state that changes in each session as it drinks water during the task (and an action bias and effort cost) ... I also have for each session an initial thirst measurement that is a proxy of beginning thirst of each session ... now let's say that I just want to throw machine learning at it instead of having that kind of "interpretsble" q model ... I want to use an RNN or even better a transformer to try to predict as much as possible the behavioral dynamics in each session (as I do with the q model) ... my question is basically how predictable is the shape of these probability curves in a given session given previous sessions and initial weight measurement ... I would like to try to answer treating it blindly as a sequence modeling approach with ML ... can you suggest me how to do it? (basically each trial in each has a triplet of probability of lick values and a value of initial weight that I could also augment to a current weight at each trial integrating the initial weight with the water got till that point)
+ChatGPT ha detto:
+Giulio, you can frame this as: learn a conditional generative model of within-session trajectories (3 lick-prob curves over trials), conditioned on (i) previous sessions and (ii) initial thirst proxy (weight), then quantify how much of the session is predictable from those inputs.
+
+Below is a practical ML plan that stays “blind” to your Q-learning structure but still gives you interpretable predictability numbers.
+
+1) Decide what you are predicting: next-step vs whole-trajectory
+Option A: autoregressive next-trial prediction (easiest, strongest baseline)
+At trial 
+t
+t, predict 
+p
+^
+t
++
+1
+=
+(
+p
+^
+g
+o
+,
+p
+^
+n
+o
+g
+o
+,
+p
+^
+s
+p
+o
+n
+t
+)
+p
+^
+​
+  
+t+1
+​
+ =( 
+p
+^
+​
+  
+go
+ , 
+p
+^
+​
+  
+nogo
+ , 
+p
+^
+​
+  
+spont
+ ) from the past:
+
+within-session history: 
+p
+1
+:
+t
+p 
+1:t
+​
+  (and optionally stimulus/reward features if you allow them)
+
+cross-session context: an embedding summarizing previous sessions
+
+initial thirst proxy: 
+w
+0
+w 
+0
+​
+  (and/or derived current weight 
+w
+t
+w 
+t
+​
+ )
+
+Train with teacher forcing, evaluate with rollouts.
+
+Pros: clean predictability metric; works with RNN/Transformer; handles variable-length sessions.
+Cons: if your curves are smoothed estimates, they’re not “events”, so you’re predicting a derived quantity (still fine if that’s your modeling target).
+
+Option B: conditional trajectory prediction (sequence-to-sequence)
+Predict the full 
+p
+^
+1
+:
+T
+p
+^
+​
+  
+1:T
+​
+  in one shot conditioned on context (previous sessions + 
+w
+0
+w 
+0
+​
+ ).
+This is closer to your “predict session curve shape” question.
+
+Pros: directly answers “how much can I predict the shape before seeing the session”.
+Cons: harder to get stable training; you’ll want a diffusion/latent-variable model or at least a decoder-only model with learned trial embeddings.
+
+In practice: do A first, then B once you have a working pipeline.
+
+2) Inputs: what to feed the model (minimal + useful augmentations)
+Per trial 
+t
+t, you currently have the target 
+p
+t
+∈
+(
+0
+,
+1
+)
+3
+p 
+t
+​
+ ∈(0,1) 
+3
+ . Build inputs:
+
+Session-level static features
+w
+0
+w 
+0
+​
+ : initial weight / thirst proxy
+
+optional: session index, date/time, task parameters, etc.
+
+Trial-level dynamic features (even “blind” ML benefits a lot)
+You can stay agnostic to Q-learning while still providing causal covariates:
+
+If available, strongly consider including:
+
+stimulus identity at trial 
+t
+t (go vs no-go)
+
+outcome at trial 
+t
+t (reward, timeout)
+
+water amount delivered
+
+ITI / timing features
+
+trial number (or normalized position 
+t
+/
+T
+t/T)
+
+derived “current weight” proxy 
+w
+t
+=
+w
+0
+−
+α
+⋅
+cumulative water
+w 
+t
+​
+ =w 
+0
+​
+ −α⋅cumulative water (or any monotone transform)
+
+Even if you ultimately want “previous sessions + weight only”, it’s worth training two models:
+
+context-only: previous sessions + 
+w
+0
+w 
+0
+​
+  (answers your question directly)
+
+context + within-session covariates: gives an upper bound on predictability and sanity-checks that the model can learn the dynamics at all.
+
+Cross-session context
+You need a way to condition on previous sessions:
+
+simplest: use last 
+K
+K sessions’ summary vectors (or last 
+K
+K sessions’ full trajectories via a separate encoder)
+
+if you have multiple mice: include mouse ID embedding (or hierarchical random effect later)
+
+3) Output parameterization and loss (don’t regress probabilities with MSE blindly)
+Because targets are probabilities in (0,1), use a likelihood that matches that:
+
+If 
+p
+t
+p 
+t
+​
+  are smoothed estimates (continuous in (0,1))
+Use Beta likelihood per channel:
+
+model outputs 
+μ
+t
+,
+c
+∈
+(
+0
+,
+1
+)
+μ 
+t,c
+​
+ ∈(0,1) and concentration 
+κ
+t
+,
+c
+>
+0
+κ 
+t,c
+​
+ >0
+
+α
+=
+μ
+κ
+α=μκ, 
+β
+=
+(
+1
+−
+μ
+)
+κ
+β=(1−μ)κ
+
+minimize 
+−
+log
+⁡
+Beta
+(
+p
+t
+,
+c
+∣
+α
+,
+β
+)
+−logBeta(p 
+t,c
+​
+ ∣α,β)
+
+This handles heteroskedasticity (early trials noisier) naturally.
+
+If you can model raw licking events (preferred if you have them)
+Use Bernoulli (or Binomial if multiple lick-opportunities per trial).
+Then your “probability curve” becomes the model’s latent probability; you can compare curves post hoc.
+
+Add smoothness without “cheating”
+You can add a small penalty on second differences of the predicted logits:
+
+λ
+∑
+t
+∥
+Δ
+2
+logit
+(
+μ
+t
+)
+∥
+2
+λ 
+t
+∑
+​
+ ∥Δ 
+2
+ logit(μ 
+t
+​
+ )∥ 
+2
+ 
+This encourages sigmoids but doesn’t hard-code order.
+
+4) Architectures that actually fit your question
+Baseline 0 (must do): simple conditional smoother
+Before deep models, build a dumb baseline:
+
+predict session curve as the average of previous sessions for that mouse, possibly stratified by 
+w
+0
+w 
+0
+​
+  bins
+
+or fit a GAM: 
+p
+t
+,
+c
+=
+f
+c
+(
+t
+)
++
+g
+c
+(
+w
+0
+)
++
+h
+c
+(
+t
+,
+w
+0
+)
+p 
+t,c
+​
+ =f 
+c
+​
+ (t)+g 
+c
+​
+ (w 
+0
+​
+ )+h 
+c
+​
+ (t,w 
+0
+​
+ )
+
+This gives a hard-to-beat baseline for “shape predictability”.
+
+Baseline 1: GRU/Transformer for autoregressive prediction
+Input per trial: 
+[
+p
+t
+,
+stim/outcome features
+,
+w
+t
+,
+t
+/
+T
+]
+[p 
+t
+​
+ ,stim/outcome features,w 
+t
+​
+ ,t/T] plus a prepended context token representing previous sessions and 
+w
+0
+w 
+0
+​
+ .
+
+GRU: often wins on small datasets and noisy dynamics.
+
+Transformer encoder-decoder: best if you have lots of sessions or want longer memory.
+
+If data is limited, start with GRU + context encoder.
+
+Hierarchical “two-level” model (recommended)
+You want predictability “given previous sessions”. Do this explicitly:
+
+Session encoder 
+E
+E: encodes each previous session trajectory into an embedding 
+z
+s
+z 
+s
+​
+ .
+
+could be a small temporal CNN or GRU over 
+p
+1
+:
+T
+p 
+1:T
+​
+  (and covariates)
+
+Context aggregator 
+A
+A: aggregates 
+z
+s
+−
+K
+:
+s
+−
+1
+z 
+s−K:s−1
+​
+  into a single context vector 
+c
+s
+c 
+s
+​
+ .
+
+attention over sessions (transformer over sessions) or just mean + recency weights
+
+Within-session predictor 
+P
+P: predicts next-trial probabilities conditioned on 
+c
+s
+c 
+s
+​
+  and 
+w
+0
+w 
+0
+​
+ .
+
+This mirrors how you reason scientifically, but remains “black box”.
+
+Conditional latent-variable model (best for “how predictable is shape”)
+To disentangle predictable vs intrinsically variable components, use a conditional VAE (or diffusion, but VAE is easier):
+
+Encoder sees the entire session trajectory 
+p
+1
+:
+T
+p 
+1:T
+​
+  and outputs latent 
+z
+z.
+
+Decoder generates the trajectory conditioned on 
+c
+s
+,
+w
+0
+,
+z
+c 
+s
+​
+ ,w 
+0
+​
+ ,z.
+
+At test time, you can:
+
+set 
+z
+=
+0
+z=0 (or sample) to see what’s predictable from context alone
+
+measure how much additional variance 
+z
+z explains
+
+This gives a principled answer to “predictability”: context explains X%, residual latent explains Y%.
+
+5) Evaluation: quantify “predictability of curve shape”
+You want metrics that answer “how much can I predict session trajectories before seeing them”.
+
+Splits (critical)
+Use blocked, leakage-safe splits:
+
+Within-mouse, forward chaining:
+train on sessions 1..S-1, test on session S (roll forward).
+
+Leave-one-mouse-out (if you want generalization across animals).
+
+Avoid random trial-level splits.
+
+Metrics
+Use several complementary ones:
+
+Per-trial negative log-likelihood (Beta or Bernoulli): best overall scoring rule.
+
+R² on logits: compute on 
+logit
+(
+p
+)
+logit(p) so errors near 0/1 aren’t weird.
+
+Shape features:
+
+time-to-half-max (inflection) per curve
+
+area under curve (AUC across trials)
+
+ordering constraints (spont drops before nogo before go) as a diagnostic
+
+Predictability curve:
+
+evaluate performance when conditioning on first 
+m
+m trials (m = 0, 5, 10, …)
+
+this tells you how much is predictable from previous sessions alone (m=0), and how quickly the session reveals its own dynamics.
+
+That last one is usually the clearest scientific plot.
+
+Calibration
+Plot predicted vs observed probabilities; reliability diagrams (bin predicted p, average observed p). Beta likelihood tends to help.
+
+6) A concrete experimental ladder (minimal wasted time)
+Data representation sanity
+
+ensure each session is a sequence of length 
+T
+s
+T 
+s
+​
+ , targets 
+p
+1
+:
+T
+s
+p 
+1:T 
+s
+​
+ 
+​
+ 
+
+store 
+w
+0
+w 
+0
+​
+ , and optionally computed 
+w
+t
+w 
+t
+​
+ 
+
+Baseline: “average previous sessions”
+
+for each mouse, predict session S as mean of sessions S-1..S-K
+
+report NLL / R² and shape metrics
+
+GRU autoregressive
+
+inputs: 
+[
+p
+t
+,
+t
+/
+T
+,
+w
+0
+,
+w
+t
+]
+[p 
+t
+​
+ ,t/T,w 
+0
+​
+ ,w 
+t
+​
+ ] (and covariates if allowed)
+
+context: last K sessions summarized by mean curve or learned encoder
+
+output Beta(
+μ
+,
+κ
+μ,κ) for each of 3 channels at 
+t
++
+1
+t+1
+
+Transformer
+
+only after GRU is solid and you’ve confirmed dataset size supports it
+
+do small models first (2-4 layers, small d_model)
+
+Conditional VAE
+
+quantify predictable vs residual session-to-session variability
+
+7) Practical notes specific to your “smoothed curves” targets
+If those curves come from smoothing raw licks, the smoothing kernel leaks future information within session. That’s fine if your target is the smoothed curve, but then “next-step prediction” partly becomes “predict a smoothed estimate”.
+If you can, prefer modeling raw events and then smoothing model outputs for visualization.
+
+If you must use smoothed curves, use Beta likelihood and consider providing the model the effective sample size per trial (how many raw samples contributed to that smoothed estimate). That can be encoded into 
+κ
+κ targets or as an input.
+
+8) What I’d do first for your exact question
+If your real question is:
+
+“Given previous sessions + initial weight proxy, how predictable is the whole session’s 3-curve shape?”
+
+Then do this:
+
+Train a context-only trajectory model that predicts 
+p
+1
+:
+T
+p 
+1:T
+​
+  with no access to within-session outcomes (maybe only 
+t
+/
+T
+t/T and 
+w
+0
+w 
+0
+​
+ ).
+
+This gives you the direct answer.
+
+Train the same model but also give it first m trials of observed 
+p
+p (teacher forced as prefix), and see how prediction improves with m.
+
+This gives a “how quickly do you know what session you’re in?” curve.
+
+Add the conditional VAE to estimate irreducible variability vs context-explainable variability.
+
+If you want, paste:
+
+number of mice, sessions per mouse, typical trials per session,
+
+whether you have raw lick events and trial outcomes,
+and I’ll propose a specific model spec (inputs, shapes, loss), plus a clean train/val/test scheme and what plots to produce to make the predictability claim airtight.
+
+Hai detto:
+nice I have 16 mice with something like 10 sessions of around 500 trials each, event  I have lick and can easily get trial outcomes 
+ChatGPT ha detto:
+Great, with 16 mice × ~10 sessions × ~500 trials you’re in a sweet spot where a small GRU/Transformer trained on raw events should work well, and you can answer your predictability question cleanly.
+
+Here’s what I’d do, in an order that minimizes wasted time and gives you publishable “predictability” plots.
+
+0) Represent the data in the most learnable (and honest) way
+Forget the smoothed curves as the training target. Use raw trial-level variables:
+
+Per trial 
+t
+t:
+
+stimulus 
+s
+t
+∈
+{
+go
+,
+nogo
+}
+s 
+t
+​
+ ∈{go,nogo}
+
+action 
+a
+t
+∈
+{
+0
+,
+1
+}
+a 
+t
+​
+ ∈{0,1} (lick/no lick in response window, or “any lick” in a defined window)
+
+outcome 
+o
+t
+o 
+t
+​
+ : reward amount 
+r
+t
+≥
+0
+r 
+t
+​
+ ≥0, punishment/timeout indicator 
+u
+t
+∈
+{
+0
+,
+1
+}
+u 
+t
+​
+ ∈{0,1}
+
+timing: ITI, response window length if variable (optional but often helpful)
+
+state proxy: 
+w
+0
+w 
+0
+​
+  initial weight, and derived 
+w
+t
+=
+w
+0
+−
+α
+⋅
+cumulative_water
+t
+w 
+t
+​
+ =w 
+0
+​
+ −α⋅cumulative_water 
+t
+​
+  (alpha can be 1 if you use water volume units; the network will rescale anyway)
+
+Targets:
+
+Predict 
+P
+(
+a
+t
+=
+1
+∣
+history
+)
+P(a 
+t
+​
+ =1∣history) (Bernoulli).
+From that, you can reconstruct your 3 curves post hoc:
+
+P
+(
+lick
+∣
+go
+)
+P(lick∣go), 
+P
+(
+lick
+∣
+nogo
+)
+P(lick∣nogo), and “spontaneous” (define as lick on catch/ISI/invalid period or lick with no stimulus window; or model separate action channels if you have that annotation).
+
+If you truly need exactly the triplet per trial, you can still derive it: train a model that outputs three Bernoulli probabilities corresponding to three mutually exclusive windows/types, but only if those are well-defined from the event stream.
+
+1) The key design choice: what “predictable from previous sessions + initial weight” means
+You want a curve of predictability under different information sets.
+
+Define conditioning regimes:
+
+Regime A: pre-session only (answers your core question)
+Inputs allowed:
+
+mouse ID (or learned embedding)
+
+previous sessions (up to 
+K
+K)
+
+w
+0
+w 
+0
+​
+ 
+
+trial index 
+t
+/
+T
+t/T and stimulus identity 
+s
+t
+s 
+t
+​
+  (you do know the stimulus schedule during the session)
+
+Not allowed:
+
+outcomes/rewards within the session
+
+the animal’s actual licks in the session (except as target)
+
+This produces: “how much of session shape is predictable a priori”.
+
+Regime B: online, no actions (predictability from task events)
+Allow within-session exogenous events:
+
+s
+t
+s 
+t
+​
+ , 
+r
+t
+−
+1
+r 
+t−1
+​
+ , timeout_{t-1}, ITI_{t-1}, cumulative water, etc.
+Still not allowed: actual lick history.
+
+This asks: “how much is driven by the environment dynamics and thirst proxy alone”.
+
+Regime C: full online behavior modeling (best achievable forecast)
+Allow past licks + outcomes (classic sequence modeling).
+This is your upper bound and a sanity check that the network can learn dynamics at all.
+
+You’ll likely find A << B << C. That gap is scientifically meaningful.
+
+2) Start with two baselines that you must beat
+Baseline 1: “mean previous sessions”
+For each mouse and session 
+S
+S, predict:
+
+p
+^
+t
+g
+o
+=
+mean of 
+p
+t
+g
+o
+ over sessions 
+S
+−
+1..
+S
+−
+K
+p
+^
+​
+  
+t
+go
+​
+ =mean of p 
+t
+go
+​
+  over sessions S−1..S−K
+same for nogo/spont, where 
+p
+t
+p 
+t
+​
+  are computed from raw licks with a fixed smoothing method only for evaluation/visualization.
+
+Baseline 2: logistic regression with history features
+A GLM or shallow MLP:
+
+features: 
+t
+/
+T
+,
+w
+0
+,
+w
+t
+,
+s
+t
+t/T,w 
+0
+​
+ ,w 
+t
+​
+ ,s 
+t
+​
+ , and optionally lagged outcomes (B) or lagged licks (C)
+
+target: lick/no lick
+
+This tells you if deep sequence modeling is really needed.
+
+3) Recommended model: hierarchical GRU (works better than Transformer at this data size)
+Your dataset is ~80 sessions total, 500 trials each: ~40k trials. That’s not tiny, but it’s also not “big Transformer” territory. A compact GRU is usually best.
+
+Architecture
+A) session-context encoder (encodes previous sessions)
+
+For each previous session 
+j
+j, encode its sequence into a vector 
+z
+j
+z 
+j
+​
+ .
+
+encoder can be a small GRU over trial features (or even summary stats as a first pass)
+
+Aggregate 
+z
+S
+−
+K
+:
+S
+−
+1
+z 
+S−K:S−1
+​
+  with attention or a simple recency-weighted average into context 
+c
+S
+c 
+S
+​
+ .
+
+B) within-session predictor
+
+A GRU that runs over trials of session 
+S
+S.
+
+At each trial 
+t
+t, input:
+
+stimulus embedding 
+e
+(
+s
+t
+)
+e(s 
+t
+​
+ )
+
+trial position embedding or scalar 
+t
+/
+T
+t/T
+
+w
+0
+w 
+0
+​
+ , 
+w
+t
+w 
+t
+​
+ 
+
+(depending on regime) outcomes and/or past lick
+
+plus the context vector 
+c
+S
+c 
+S
+​
+  concatenated to every step
+
+Output: 
+p
+^
+t
+=
+σ
+(
+MLP
+(
+h
+t
+)
+)
+p
+^
+​
+  
+t
+​
+ =σ(MLP(h 
+t
+​
+ )) for Bernoulli.
+
+Loss: sum of Bernoulli negative log-likelihood across trials.
+
+Why this fits your science
+The context encoder answers “what did this mouse learn in previous sessions?”
+
+The within-session GRU handles fatigue/thirst/strategy drift over trials.
+
+You can ablate inputs to quantify predictability.
+
+4) Evaluation that directly answers your question
+Data split (non-negotiable)
+Use forward-chaining per mouse:
+
+for each mouse: train on sessions 1..8, validate on 9, test on 10 (or rolling)
+Or, for more robust stats:
+
+train on 1..(S-2), validate on (S-1), test on S, for each S ≥ 3, then average.
+
+Also do leave-one-mouse-out as a secondary analysis if you care about generalization.
+
+Main metrics
+test NLL per trial (Bernoulli), overall and split by go/nogo.
+
+AUC for lick prediction (optional).
+
+Convert predictions into your 3 curves (using the same smoothing as you used historically) and compute:
+
+RMSE / R² on logit-smoothed probabilities (more stable near 0/1)
+
+errors on shape features: inflection time, AUC, “drop order” diagnostics.
+
+The most convincing plot: predictability vs revealed trials
+For each session, evaluate models that get to see the first 
+m
+m trials’ licks as a prefix (teacher-forced), then must predict the rest.
+
+m
+=
+0
+m=0 is your “previous sessions + weight only” case (core question).
+
+As 
+m
+m grows you get a curve: how quickly the session “announces itself”.
+
+This plot is gold.
+
+5) How to incorporate “spontaneous” licks cleanly
+If “spontaneous licking” is defined as licks outside stimulus windows:
+
+Make an extra binary target 
+a
+t
+s
+p
+o
+n
+t
+a 
+t
+spont
+​
+  per trial (or per inter-trial interval chunk), and predict it jointly (multi-head).
+
+Or define three mutually exclusive windows per trial (spont window, stim-response window) and predict each.
+
+If spontaneous is just “lick rate independent of stimulus”, you can model it implicitly via history and outcomes, but an explicit label is better.
+
+6) Once GRU works, a small Transformer variant that’s actually sensible here
+If you still want a Transformer:
+
+use Transformer-XL style recurrence or a decoder-only Transformer with causal mask
+
+keep it small: d_model 64–128, 2–4 layers, 4 heads
+
+feed trial features as embeddings, plus context token(s)
+
+But I’d only go there after GRU, because Transformers need more regularization and are less forgiving with smallish datasets.
+
+7) Extra: quantify “how much variability is not predictable”
+If you want a principled decomposition:
+
+Fit a conditional VAE over trajectories (or over hidden states).
+
+Measure improvement over the deterministic model.
+Interpretation: deterministic part = predictable from context; latent part = idiosyncratic session factors.
+
+Not necessary for a first pass, but very powerful.
+
+8) Concrete next steps (you can do this in a day)
+Define trial-level dataset with (stim, lick, reward, timeout, cumulative_water, w0, trial_index).
+
+Implement baseline GLM/MLP and “mean previous sessions”.
+
+Train GRU in three regimes (A/B/C).
+
+Make predictability-vs-prefix-length plot and compare regimes.
+
+If you tell me exactly how you define:
+
+“lick” (which window, binary vs count),
+
+“spontaneous” (how labeled),
+
+and reward/timeout structure,
+I can propose a precise input tensor schema (including how to batch variable-length sessions) and a clean model spec (layers, sizes, and ablations) that matches your definitions.
+
+Hai detto:
+so in summary lets draf a detailed plan of what to do: for every staep it should include tests to verifzy correctess f written functions and detatiled visualizations to visually verifz the qualitz ììy of every step, the visualizations should use the stype and the colorcode of the plotting code in visualize_sampled_data_q_model.py and everything should be readable modular well commented cde
+ChatGPT ha detto:
+Got it. Here’s a detailed, step-by-step execution plan for a clean, modular ML pipeline that models trial-by-trial licking dynamics (and produces your 3 conditional lick-probability curves), with unit tests at every stage and visualizations that reuse the exact style/color code from visualize_sampled_data_q_model.py.
+
+I’m going to assume you want a Python project structured like a proper research codebase: reproducible, testable, and with plots you can trust.
+
+0) Project skeleton and standards
+Deliverables
+A dataset/ layer that loads sessions into a canonical format (no plotting, no ML inside).
+
+A features/ layer that computes per-trial covariates (including weight dynamics).
+
+A models/ layer with GRU baseline (and later transformer, VAE, etc.).
+
+An evaluation/ layer that computes metrics and converts predictions to your 3 curves.
+
+A viz/ layer that produces all plots with a shared style imported from your existing file.
+
+A tests/ suite (pytest) that validates correctness and catches regressions.
+
+Folder structure (suggested)
+project/
+  pyproject.toml
+  README.md
+  src/
+    licking_modeling/
+      __init__.py
+      config.py
+      io/
+        load_sessions.py
+        schema.py
+      features/
+        build_trial_table.py
+        weight_dynamics.py
+        windows.py
+      models/
+        gru_model.py
+        transformer_model.py
+        training.py
+      evaluation/
+        metrics.py
+        curves.py
+        calibration.py
+      viz/
+        style.py
+        qc_plots.py
+        model_plots.py
+      utils/
+        rng.py
+        batching.py
+        logging.py
+  tests/
+    test_schema.py
+    test_weight_dynamics.py
+    test_windows.py
+    test_curves.py
+    test_metrics.py
+    test_training_smoke.py
+  notebooks/
+  scripts/
+    01_build_trial_table.py
+    02_qc_dataset.py
+    03_train_gru.py
+    04_eval_and_plots.py
+Non-negotiables you asked for
+readable, modular, well-commented code (comments lower-case)
+
+snake_case everywhere
+
+deterministic runs (fixed seeds, deterministic preprocessing)
+
+pytest tests per module
+
+visual verification per step
+
+plotting style must match visualize_sampled_data_q_model.py
+
+1) Canonical data schema (single source of truth)
+1.1 Define a canonical session representation
+Create a dataclass (or TypedDict) for one session that contains:
+
+mouse_id: str
+
+session_id: str (or int index per mouse)
+
+trial_index: np.ndarray[int] shape (T,)
+
+stimulus: np.ndarray[int] (0=nogo, 1=go) shape (T,)
+
+lick: np.ndarray[int] binary target shape (T,)
+
+reward: np.ndarray[float] delivered water amount shape (T,)
+
+timeout: np.ndarray[int] shape (T,) or punish: np.ndarray[int]
+
+optional timing: iti, rt, etc.
+
+session static: initial_weight: float, water_unit: str, metadata
+
+Tests
+test_schema.py
+
+test_session_fields_present(): every loaded session has required keys
+
+test_shapes_consistent(): all trial-level arrays have same length T
+
+test_binary_targets(): lick/timeout in {0,1}
+
+test_stimulus_values(): stimulus in {0,1} (or whatever mapping you define)
+
+test_no_nans_in_required_fields()
+
+Visual QC
+Plot: “session raster summary”
+
+x: trial index
+
+top row: stimulus (go/nogo as colored markers)
+
+lick events as ticks
+
+reward as bars
+
+timeout as markers
+
+This quickly reveals misalignment (off-by-one) and missing data.
+
+2) Build a trial table (flat dataframe) for reproducible preprocessing
+2.1 build_trial_table()
+Construct a pandas DataFrame with one row per trial:
+Columns (minimum):
+
+mouse_id, session_id, trial, stimulus, lick, reward, timeout, initial_weight
+And optionally:
+
+cumulative_reward, trial_frac, prev_reward, prev_timeout, prev_lick, etc.
+
+Tests
+test_build_trial_table()
+
+test_row_count_matches_trials_sum()
+
+test_groupby_lengths_match_original()
+
+test_trial_monotonic_within_session()
+
+test_session_metadata_constant_within_session() (initial_weight constant)
+
+Visual QC
+Plot: distribution checks
+
+histogram of trials per session
+
+lick rate per session
+
+go vs nogo counts per session
+
+Plot: per-mouse session overview
+
+session index vs lick rate / reward rate / timeout rate
+
+3) Define “windows” and labels for your three curves
+You said behavior is described by 3 conditional lick-prob curves: go, nogo, spontaneous.
+This step must be explicit and unit-tested to avoid silent label drift.
+
+3.1 Define label construction
+Pick one:
+
+Option A (recommended): model raw lick in a specific response window
+lick_go_t = lick_t when stimulus==go, else masked
+
+lick_nogo_t = lick_t when stimulus==nogo, else masked
+
+lick_spont_t defined by a separate window (e.g., pre-stimulus licking, ITI licking, catch trials), depends on your data
+
+Store as:
+
+lick_go: {0,1, nan} (nan where not applicable)
+
+lick_nogo: {0,1, nan}
+
+lick_spont: {0,1} (or nan if not defined per trial)
+
+Option B: multi-task heads per trial
+The model predicts 3 Bernoulli probabilities each trial, but only some targets are valid on that trial (mask loss).
+
+Tests
+test_windows.py
+
+test_go_trials_masking(): lick_go is nan exactly where stimulus!=go
+
+test_nogo_trials_masking()
+
+test_spont_definition_consistency(): spontaneous label matches event logic
+
+test_no_overlap_if_mutually_exclusive() (if you intend exclusivity)
+
+Visual QC
+Plot: label sanity per session
+
+overlay go/nogo trials, show lick_go and lick_nogo events separately
+
+show spontaneous events on same axis with distinct color
+
+Plot: per-session empirical curves
+
+compute rolling mean or kernel smoothing per channel and plot
+
+confirm qualitative behavior matches expectation (spont decreases first, etc.)
+
+4) Weight dynamics feature: from initial weight + consumed water
+This is crucial and also a common source of subtle bugs.
+
+4.1 Implement compute_weight_trajectory()
+Inputs:
+
+initial_weight (per session)
+
+reward per trial (water amount)
+
+optional conversion factor to grams or “effective thirst units”
+Outputs:
+
+cumulative_water_t
+
+effective_weight_t (or “thirst proxy”) over trials
+
+You can keep it simple:
+
+cumulative_water_t = cumsum(reward)
+
+effective_weight_t = initial_weight - alpha * cumulative_water_t
+Let alpha be 1 unless you want physical grams; the model can learn scaling, but keep alpha configurable.
+
+Tests
+test_weight_dynamics.py
+
+test_cumulative_water_is_monotonic_non_decreasing() when rewards non-negative
+
+test_effective_weight_decreases_with_reward() for alpha>0
+
+test_zero_reward_gives_constant_weight()
+
+test_known_small_example() with hand-computed expected arrays
+
+Visual QC
+Plot: weight trajectory per session
+
+effective_weight_t over trials
+
+overlay reward deliveries (vertical lines or bars)
+
+check shape: step-like decreases aligned to rewards
+
+5) Feature sets for the three “predictability regimes”
+You want “how predictable given previous sessions and initial weight”, so we explicitly build three feature sets and train three models.
+
+5.1 build_features_regime_a() (pre-session only)
+Allowed per trial:
+
+stimulus id
+
+trial index / trial fraction
+
+initial_weight (constant)
+
+optionally predicted weight trajectory derived from known reward schedule if rewards are not known a priori, then exclude it; if reward depends on licking, do not include it in regime A.
+
+Regime A should not use within-session outcomes or lick history.
+
+Tests
+test_features.py
+
+test_regime_a_has_no_outcome_columns()
+
+test_regime_a_has_no_lagged_lick_columns()
+
+Visual QC
+Plot: feature traces
+
+stimulus over time
+
+trial_frac
+
+initial_weight (flat)
+
+confirm “no sneaky leakage”.
+
+5.2 build_features_regime_b() (online exogenous events)
+Allowed:
+
+stimulus
+
+trial index
+
+initial_weight and derived effective_weight using cumulative delivered reward
+
+previous trial reward/timeout (but not lick history unless you decide it is exogenous, which it isn’t)
+
+Tests
+ensure reward/timeout shift is correct (t-1) and not leaking t label.
+
+Visual QC
+show lagged features aligned to events.
+
+5.3 build_features_regime_c() (full autoregressive)
+Allowed:
+
+everything in B
+
+lagged lick(s): prev_lick, rolling lick rate, etc.
+
+Tests
+test_lagged_features_are_shifted_correctly()
+
+6) Dataset batching and splits that prevent leakage
+6.1 Forward-chaining split per mouse (primary)
+For each mouse:
+
+train sessions 1..(S-2)
+
+val session (S-1)
+
+test session S
+Repeat as a rolling evaluation, or just last-session test.
+
+6.2 Leave-one-mouse-out (secondary)
+Train on 15 mice, test on 1.
+
+Tests
+test_splits.py
+
+test_no_session_overlap_between_splits()
+
+test_forward_chaining_respects_time_order()
+
+test_leave_one_mouse_out_has_disjoint_mouse_ids()
+
+Visual QC
+Plot: split map
+
+x: session index, y: mouse id
+
+color: train/val/test
+This catches accidental leakage immediately.
+
+7) Baselines (must-beat)
+7.1 “Mean previous sessions” curve predictor
+For each session S:
+
+compute empirical curves for sessions S-K..S-1
+
+average them
+
+predict that as the curve for session S
+
+Tests
+test_mean_curve_predictor_uses_only_past_sessions()
+
+Visual QC
+overlay predicted mean curve vs true curve for a handful of sessions
+
+7.2 GLM baseline (trial-level lick prediction)
+Logistic regression:
+
+inputs: regime A/B/C feature sets
+
+output: Bernoulli probability
+
+Tests
+test_glm_trains_and_predicts() on a tiny synthetic dataset
+
+Visual QC
+calibration plot (predicted probability bins vs empirical lick frequency)
+
+8) Main model: GRU (first), Transformer (later)
+Given your data size, start with GRU.
+
+8.1 GRU trial-level Bernoulli model
+input: per-trial feature vector
+
+GRU hidden state carries within-session history (if regime allows)
+
+output head: probability of lick
+
+loss: masked Bernoulli NLL (mask trials if needed for go/nogo heads)
+
+If you do multi-head:
+
+outputs: p_go, p_nogo, p_spont
+
+apply loss only where target is defined (mask)
+
+Tests
+test_gru_forward_shapes()
+
+test_loss_decreases_on_tiny_dataset() (smoke test)
+
+test_masking_works() (loss ignores nan targets)
+
+test_determinism_with_fixed_seed() (same weights, same outputs)
+
+Visual QC
+training curves: train/val NLL over epochs
+
+per-session overlay:
+
+true empirical curves (smoothed) vs predicted curves (smoothed from model probs)
+
+error heatmap:
+
+trials on x-axis, sessions on y-axis, color = |pred-true|
+
+8.2 Transformer (only after GRU is solid)
+Small decoder-only causal transformer.
+
+Same tests + add:
+
+test_causal_mask_no_future_leakage() (unit test verifying attention mask)
+
+9) Convert predicted trial probabilities into your 3 curves
+This step must be isolated and tested, because it’s the bridge to your Q-model comparison.
+
+9.1 compute_conditional_curves_from_trials()
+Inputs:
+
+per-trial predicted lick probability p_t
+
+stimulus s_t
+
+spontaneous label logic
+Outputs:
+
+curve_go[t], curve_nogo[t], curve_spont[t] as smoothed curves or binned estimates
+
+Use the same smoothing you already use (kernel / rolling), but implement it in a single reusable function.
+
+Tests
+test_curves.py
+
+test_curve_shapes_match_trials_length()
+
+test_go_curve_uses_only_go_trials() (mask logic)
+
+test_smoothing_preserves_bounds() (still in [0,1])
+
+test_smoothing_known_input() (e.g., constant input yields constant curve)
+
+Visual QC
+For randomly chosen sessions, plot:
+
+raw predicted probabilities (light)
+
+smoothed curve (bold)
+
+empirical curve (bold)
+
+annotate session metadata and regime
+
+10) Metrics: trial-level and curve-level
+10.1 Trial-level predictive metrics
+Bernoulli NLL
+
+Brier score
+
+AUROC (optional, but useful)
+
+calibration error
+
+Tests
+test_metrics_known_values() for tiny arrays
+
+test_calibration_bins_sum() correctness
+
+Visual QC
+reliability diagram
+
+predicted prob histogram vs observed lick rate
+
+10.2 Curve-shape metrics (your real scientific question)
+Per curve channel:
+
+RMSE on logit scale between predicted and empirical curve
+
+time-to-half-max (inflection proxy) if applicable
+
+AUC over trials
+
+“ordering” check (spont drop earlier than nogo than go): treated as descriptive
+
+Visual QC
+scatter: predicted vs true AUC
+
+scatter: predicted vs true inflection time
+
+distribution of errors by regime (A/B/C)
+
+11) Your headline analysis: “predictability vs revealed trials”
+This is the cleanest way to quantify how much the session shape is predictable from context alone.
+
+11.1 Prefix evaluation protocol
+For each session:
+
+choose prefix length m in {0, 5, 10, 20, 50, 100, 200}
+
+if regime allows lick history, feed true licks for first m trials (teacher forcing)
+
+then roll out predictions for remaining trials
+
+compute curve-level metrics on the whole session (or on t>m segment too)
+
+Tests
+test_prefix_rollout_m0_equals_context_only() (consistency)
+
+test_prefix_rollout_monotonic_improvement() not guaranteed but on synthetic data it should
+
+Visual QC
+line plot: metric vs prefix length (per regime)
+
+show confidence intervals across sessions/mice
+
+12) Visualization style requirement: reuse visualize_sampled_data_q_model.py
+You asked that all visualizations use the style and color code from visualize_sampled_data_q_model.py.
+
+12.1 Extract style into viz/style.py
+Do not duplicate colors manually in multiple plotting functions.
+
+Plan:
+
+In viz/style.py, implement apply_style() that imports and reuses the exact constants from visualize_sampled_data_q_model.py.
+
+Two robust approaches:
+
+Refactor once: move palette + rcParams setup into a shared module and import from both places.
+
+Non-invasive: import that script as a module and call its style function / access its palette variables.
+
+Tests
+test_style_apply_sets_rcparams() (e.g., line widths, font sizes)
+
+test_palette_keys_present() (go/nogo/spont colors exist)
+
+Visual QC
+“style showcase” figure: plot three dummy curves with legend and verify it visually matches your existing figures.
+
+13) Code quality and documentation expectations
+13.1 Docstrings and type hints
+Every public function:
+
+inputs, outputs, shapes, dtype, assumptions (masking, units)
+
+example usage (short)
+
+13.2 Logging
+A lightweight utils/logging.py:
+
+log config, git commit hash (optional), seed, dataset hash, split details
+
+save metrics JSON + plots to a run directory
+
+Tests
+test_run_dir_contains_expected_artifacts() for a smoke run
+
+14) Minimal “Definition of Done” checklist
+You’re done with v1 when you have:
+
+ dataset loads into canonical schema with tests passing
+
+ weight dynamics computed and visually aligned to rewards
+
+ label windows for go/nogo/spont tested and plotted
+
+ leakage-safe splits visualized
+
+ baseline mean-curve predictor implemented + plotted
+
+ GLM baseline implemented + calibrated
+
+ GRU regime A/B/C trained deterministically (seeded)
+
+ predicted curves match expected qualitative structure on held-out sessions
+
+ predictability-vs-prefix-length plot produced (this answers your question)
+
+One thing I need from you (so I don’t guess wrong)
+To ensure the pipeline exactly matches what you mean by “3 curves”:
+
+How do you define spontaneous licking in your dataset?
+
+licks in ITI? licks before stimulus onset? catch trials? something else?
+
+Is “lick” a binary per trial in a response window, or a count/rate?
+
+If you answer those two in one message, I can turn this plan into:
+
+a concrete function list with exact signatures,
+
+the test cases (including a tiny synthetic dataset generator),
+
+and the full visualization inventory (filenames, figure layouts) while preserving your existing style module.
+
+Hai detto:
+1 every trials consit of a quiet window of two seconds then a response window of two and then a consumption window of 5 and an iti stimulus is delivered just afer the quiet window and we define spontaneous lick outcome for a trial if mouse licks in the quiet window and hit (corret lick) if it licks after  ago stimulus and fa (incorrect lick if it licks after  anogo stimuus) (go anf nogo are the onlz two stimuli present ... so to sample behavior for a session we need a two stage prcess firts sample spontaneus lick evnt with the corresponding probability, if it happens it's  aspontaneous lick traial and stimulus presentation is aborted otherwise we step to sample response lick for the current stimulus ... yes lick are binarz in this formulation (at least one in the correspnding window)
+ChatGPT ha detto:
+Perfect, that clarification makes the whole pipeline much cleaner because your process is explicitly two-stage per trial:
+
+Quiet window (2s): spontaneous lick with prob 
+p
+spont
+(
+t
+)
+p 
+spont
+​
+ (t). If it happens, the trial is “spontaneous”, stimulus is aborted, no response stage.
+
+Response window (2s): only if no spontaneous lick, sample response lick with prob 
+p
+go
+(
+t
+)
+p 
+go
+​
+ (t) if go stimulus, or 
+p
+nogo
+(
+t
+)
+p 
+nogo
+​
+ (t) if nogo stimulus.
+
+Consumption (5s) + ITI: reward delivered only for hit (go response lick) and punishment/timeout for false alarm if that exists.
+
+This means your ML model should predict three probabilities per trial with an explicit gating/mixture likelihood that matches the generative process. Below is a detailed plan, with concrete functions, unit tests, and QC plots at every step. I’ll also keep the “plot style must match visualize_sampled_data_q_model.py” requirement front and center.
+
+A. Data, labels, and invariants
+A1) Canonical per-trial schema
+For each trial 
+t
+t in a session (length 
+T
+≈
+500
+T≈500) store:
+
+Inputs
+
+stimulus_t: {0=nogo, 1=go} (stimulus is scheduled after quiet window, but only delivered if no spontaneous lick)
+
+initial_weight: float (session-level)
+
+reward_t: float (water amount delivered, typically >0 on hit, else 0)
+
+timeout_t: {0,1} or punish_t (if your task includes it)
+
+optional: ITI duration if variable, session metadata
+
+Observed events (targets)
+
+spont_t: {0,1} (lick occurred in the 2s quiet window)
+
+resp_lick_t: {0,1, nan} (lick occurred in response window, defined only if spont_t==0; else nan)
+
+derived:
+
+hit_t: (stimulus_t==go) & (spont_t==0) & (resp_lick_t==1)
+
+fa_t: (stimulus_t==nogo) & (spont_t==0) & (resp_lick_t==1)
+
+Tests
+Create tests/test_schema_and_labels.py:
+
+test_trial_arrays_same_length()
+
+test_binary_fields() for spont_t, timeout_t, and resp_lick_t where defined
+
+test_resp_undefined_when_spont() asserts np.isnan(resp_lick_t) iff spont_t==1
+
+test_hit_fa_consistency() checks hit and fa match definitions exactly
+
+test_reward_only_on_hit() if that’s guaranteed in your task (or relax if not)
+
+Visual QC
+Create viz/qc_plots.py: plot_trial_timeline(session):
+
+x-axis: trial index
+
+show stimulus schedule (go/nogo) as background markers
+
+spontaneous licks as one marker color
+
+response licks as another marker color
+
+reward and timeout events as bars/markers
+This catches misalignment (off-by-one), missing response labels, reward mismatches.
+
+B. Feature engineering with explicit leakage control
+You want three regimes, but given your question, start with these two (then add full autoregressive later):
+
+Regime A (pre-session predictability): only session context + initial weight + trial index + scheduled stimulus identity. No within-session outcomes.
+
+Regime B (online exogenous): add reward/timeout history and derived weight trajectory. Still no lick history.
+
+B1) Weight trajectory
+Implement features/weight_dynamics.py: compute_effective_weight(initial_weight, reward, alpha):
+
+cumulative_water_t = np.cumsum(reward)
+
+effective_weight_t = initial_weight - alpha * cumulative_water_t
+
+Tests
+tests/test_weight_dynamics.py:
+
+test_cumsum_correct_small_example()
+
+test_effective_weight_monotone_nonincreasing_when_rewards_nonneg()
+
+test_alpha_scaling()
+
+Visual QC
+viz/qc_plots.py: plot_weight_and_rewards(session):
+
+effective weight curve over trials
+
+reward bars aligned to trials
+Should show stepwise drops at reward trials.
+
+B2) Feature builders
+Implement:
+
+features/build_features.py: build_features_regime_a(session)
+
+includes: trial_frac, stimulus_t, initial_weight, maybe session index
+
+build_features_regime_b(session)
+
+adds: prev_reward, prev_timeout, effective_weight_t, cumulative_water_t
+
+Important: for regime B, use lagged outcomes carefully:
+
+prev_reward_t = reward_{t-1} with prev_reward_0 = 0
+Same for timeout.
+
+Tests
+tests/test_features.py:
+
+test_regime_a_contains_no_within_session_outcomes()
+
+test_regime_b_lagged_features_shifted_correctly()
+
+test_no_nan_in_features() except explicitly allowed
+
+Visual QC
+viz/qc_plots.py: plot_feature_traces(session, regime):
+
+stimulus over trials
+
+effective weight
+
+prev_reward/prev_timeout
+This is a “leakage sanity plot”. Anything that looks like the target should not be in regime A.
+
+C. The right likelihood: gated two-stage Bernoulli
+This is the key modeling part. Do not train three independent heads with naive losses. Use the generative logic.
+
+For each trial 
+t
+t the model outputs:
+
+p
+s
+(
+t
+)
+=
+P
+(
+spont
+t
+=
+1
+)
+p 
+s
+​
+ (t)=P(spont 
+t
+​
+ =1)
+
+p
+g
+(
+t
+)
+=
+P
+(
+resp
+t
+=
+1
+∣
+spont
+t
+=
+0
+,
+stim
+=
+g
+o
+)
+p 
+g
+​
+ (t)=P(resp 
+t
+​
+ =1∣spont 
+t
+​
+ =0,stim=go)
+
+p
+n
+(
+t
+)
+=
+P
+(
+resp
+t
+=
+1
+∣
+spont
+t
+=
+0
+,
+stim
+=
+n
+o
+g
+o
+)
+p 
+n
+​
+ (t)=P(resp 
+t
+​
+ =1∣spont 
+t
+​
+ =0,stim=nogo)
+
+Then the likelihood is:
+
+If spont_t == 1:
+
+loglik = log Bernoulli(spont=1 | p_s)
+
+If spont_t == 0:
+
+loglik = log Bernoulli(spont=0 | p_s)
+
+log Bernoulli(resp_lick | p_g) if stim=go
+
+log Bernoulli(resp_lick | p_n) if stim=nogo
+
+This directly respects “stimulus aborted on spontaneous lick”.
+
+C1) Implement the loss (standalone, testable)
+In models/losses.py: gated_bernoulli_nll(p_spont, p_go, p_nogo, spont, resp_lick, stimulus).
+
+Tests
+tests/test_gated_loss.py:
+
+test_loss_matches_manual_computation_small_case() with hand-computed numbers
+
+test_resp_term_ignored_when_spont_is_one() create a case where resp_lick is nan and ensure finite loss
+
+test_selects_go_vs_nogo_branch_correctly()
+
+test_gradients_finite() (basic torch check)
+
+Visual QC
+After you compute model outputs on a session, plot:
+
+predicted p_spont(t) against empirical spontaneous frequency (smoothed)
+
+predicted p_go(t) and p_nogo(t) against empirical conditional response frequencies computed only on non-spont trials
+
+This is the direct analog of your Q-model curves.
+
+D. Baselines that mirror the same gated process
+Before deep models, you want “dumb but correct” baselines to validate pipeline.
+
+D1) Per-mouse mean-curve baseline (session-level)
+For a session S of mouse M:
+
+estimate empirical curves of previous K sessions:
+
+p_spont_hat(t) from spontaneous events
+
+p_go_hat(t) from response licks on go trials where spont=0
+
+p_nogo_hat(t) similarly
+
+average across previous sessions (optionally weight recent ones higher)
+
+Then evaluate via the gated likelihood on held-out session.
+
+Tests
+tests/test_baseline_mean_curve.py:
+
+test_uses_only_past_sessions() in forward split
+
+test_outputs_in_unit_interval()
+
+Visual QC
+Overlay baseline curves vs empirical curves for random sessions, several mice.
+
+D2) Logistic regression baseline (trial-level)
+Predict each of the three probabilities with shallow models but still evaluate with the gated likelihood:
+
+Model A: p_spont(t) logistic regression
+
+Model B: p_go(t) logistic regression on go trials with spont=0 (or train on all with stimulus as feature and use two heads)
+
+Model C: p_nogo(t)
+
+This gives you a strong sanity check and sometimes is hard to beat.
+
+E. Main model: GRU with context, then small Transformer
+Given your dataset size, do GRU first. Transformers can come after.
+
+E1) Data organization for RNN
+You have variable but similar length sessions. Use batching by session:
+
+Each training sample = one session sequence
+
+Inputs: x[t, d] features per trial
+
+Targets: spont[t], resp_lick[t], stimulus[t]
+
+Implement utils/batching.py: collate_sessions() that pads sequences and creates masks.
+
+Tests
+tests/test_batching.py:
+
+test_padding_mask_correct()
+
+test_targets_aligned_after_padding()
+
+Visual QC
+Pick a batch, plot padded masks and confirm the masked region is correct.
+
+E2) Model definition (GRU)
+models/gru_model.py:
+
+input projection MLP (optional)
+
+GRU
+
+output heads: three logits per trial: logit_spont, logit_go, logit_nogo
+
+apply sigmoid to get probabilities
+
+compute gated loss
+
+Keep it small (you can scale later):
+
+hidden size 64–128
+
+1–2 layers
+
+dropout 0.1 if needed
+
+Tests
+tests/test_gru_model.py:
+
+test_forward_shapes()
+
+test_loss_decreases_on_tiny_synthetic_dataset() (very important)
+
+test_determinism_fixed_seed() ensures reproducibility when seed fixed and deterministic flags set
+
+Visual QC
+Training diagnostics:
+
+train vs val gated NLL over epochs
+
+per-session overlays of curves (see section G)
+
+calibration plots for each head
+
+E3) Context from previous sessions (optional but matches your question)
+Because you explicitly want “given previous sessions”, you can add context in two incremental steps:
+
+Step 1: simple learned mouse embedding + session index feature
+Step 2: learned previous-session encoder
+
+I’d do Step 1 first because it’s fast.
+
+Step 2 (proper previous sessions conditioning)
+Implement models/session_encoder.py:
+
+encode each previous session’s observed event sequence into vector z_j
+
+aggregate last K z_j with attention or mean to context c_S
+
+concatenate c_S to every trial input in current session
+
+Tests
+tests/test_context_encoder.py:
+
+test_context_shape() for K previous sessions
+
+test_no_future_sessions_used() enforced by split logic and by passing only past sessions in dataloader
+
+Visual QC
+t-SNE/UMAP plot of session embeddings colored by mouse and session index
+
+sanity: sessions of same mouse should cluster somewhat, and progression over training might look like a trajectory
+
+F. Splits and “predictability” experiments
+F1) Primary split: forward-chaining per mouse
+For each mouse:
+
+train sessions 1..(S-2)
+
+val session (S-1)
+
+test session S
+
+Or rolling evaluation across S to average.
+
+Tests
+tests/test_splits.py:
+
+test_no_overlap_train_val_test()
+
+test_time_order_respected()
+
+Visual QC
+viz/qc_plots.py: plot_split_map():
+
+matrix mouse × session index colored by split
+
+F2) Your headline analysis: predictability vs revealed trials
+Because your process is gated, define prefix revealing as:
+
+At prefix length m:
+
+reveal true spont and resp_lick up to trial m (if you are evaluating the “online with behavior history” case)
+
+from trial m+1 onward, roll out predictions autoregressively only if your model uses past licks as inputs. If regime A/B does not use lick history, prefix length should not matter, which is itself a useful sanity check.
+
+But the plot you want is:
+
+Regime A: predict curves with m=0 only
+
+Regime B: predict curves with m=0 only
+
+Regime C (later): predict curves for m in [0..200] to show how quickly the session becomes predictable once you see behavior
+
+Tests
+tests/test_prefix_eval.py:
+
+test_prefix_has_no_effect_in_regime_a() (should be identical predictions)
+
+test_prefix_rollout_runs_end_to_end() smoke test
+
+Visual QC
+Plot: metric vs prefix length, with confidence intervals across sessions:
+
+gated NLL
+
+curve RMSE (logit scale)
+
+G. Curve computation and visualization with your exact style
+Now, how to compute “your three curves” from events for comparison.
+
+G1) Empirical curve definitions (crucial)
+For trial t, you want smoothed estimates of:
+
+p_spont(t) = P(spont_t=1)
+
+p_go(t) = P(resp_lick_t=1 | spont_t=0, stimulus_t=go)
+
+p_nogo(t) = P(resp_lick_t=1 | spont_t=0, stimulus_t=nogo)
+
+Compute the raw per-trial series:
+
+y_spont[t] = spont[t]
+
+y_go[t] = resp_lick[t] for go trials with spont=0, else nan
+
+y_nogo[t] = resp_lick[t] for nogo trials with spont=0, else nan
+
+Then apply your smoothing (rolling mean, gaussian kernel, etc.) with nan-aware handling for conditional series.
+
+Implement evaluation/curves.py: compute_empirical_curves(session, smoother) and compute_predicted_curves(pred_probs, session, smoother).
+
+Tests
+tests/test_curves.py:
+
+test_nan_aware_smoothing_does_not_propagate() (nans only where unavoidable)
+
+test_output_bounds() in [0,1]
+
+test_go_curve_uses_correct_subset()
+
+G2) Enforce plotting style from visualize_sampled_data_q_model.py
+Do this properly: centralize it.
+
+Implement viz/style.py:
+
+apply_style() which imports and applies the same rcParams and palette used in visualize_sampled_data_q_model.py
+
+get_palette() returning dict keys like go, nogo, spont, truth, pred, etc, exactly as your existing script expects
+
+Tests
+tests/test_style.py:
+
+test_palette_contains_required_keys()
+
+test_apply_style_changes_rcparams_expected() (line width, font size, etc.)
+
+Visual QC
+Make a one-page “style smoke figure” that draws dummy go/nogo/spont curves and compare visually to your existing Q-model plots.
+
+G3) Core QC figure for each session
+This is the figure you will stare at.
+
+viz/model_plots.py: plot_session_curves(session, empirical_curves, predicted_curves, title):
+
+3 panels (or one panel with 3 colors, depending on your existing style):
+
+spontaneous
+
+nogo
+
+go
+
+overlay empirical (thick solid) and predicted (thick dashed)
+
+optionally show raw events as faint points or rug plot
+
+Also add a second figure:
+
+“head probabilities” plot showing p_spont, p_go, p_nogo directly output by the network (unsmoothed), plus smoothed.
+
+H. End-to-end smoke tests and synthetic data generator
+This is how you avoid wasting weeks on silent bugs.
+
+H1) Synthetic generator consistent with your two-stage process
+Implement tests/synth_data.py: generate_synthetic_session(T, params, seed):
+
+choose known functions for p_spont(t), p_go(t), p_nogo(t) (e.g., sigmoids)
+
+generate spont[t] ~ Bern(p_spont)
+
+if spont=0 generate resp_lick conditional on stimulus using p_go or p_nogo
+
+generate reward based on hit, timeout based on fa if desired
+
+Tests
+test_synth_matches_expected_rates() roughly
+
+test_model_can_overfit_synth() training loss drops strongly and curves match
+
+Visual QC
+Plot synthetic truth curves and sampled events, then predicted curves after training.
+
+I. Minimal “first milestone” checklist
+You’ll know you’re on track when:
+
+All schema/label tests pass.
+
+QC timeline plot looks correct for random sessions.
+
+Empirical curve computation matches what you already see in your Q-model plots.
+
+Mean-curve baseline produces reasonable overlays.
+
+GRU model trains and beats baseline on held-out sessions in gated NLL.
+
+Session curve overlays look qualitatively right, especially the gating behavior (spont controls whether response stage occurs).
+
+Predictability results: regime A shows a limited but non-zero ability to predict shape; regime B improves; regime C (if you add it) improves further and shows prefix dependence.
+
+What I need from you to make this implementation-ready without guessing
+Just two tiny specifics:
+
+What is the timeout/punishment variable precisely? Is there always a timeout on false alarms, and is it recorded per trial as a duration or a binary?
+
+In “stimulus aborted on spontaneous lick”, do you still log the scheduled stimulus identity for that trial (go/nogo), or does the trial effectively become “no stimulus”?
+
+With those, I can give you a concrete list of function signatures and file contents (module header docstrings, type hints, pytest tests) that match your exact dataset, and a complete plot inventory that reuses your existing style code exactly.
+
+Hai detto:
+timeout/punishment variable is just somethinkg like 5 s added to the on average 4 s of iti ...C:\ai\behavior_prediction\q_model_data contains .pkl files with all the event data of real sesions for 16 mice (look inside to see how thez are stored) ... write a prompt to ask a coding agent to execute the project in C:\ai\behavior_prediction
+ChatGPT ha detto:
+Here’s a ready-to-paste prompt for a coding agent. It is specific about deliverables, structure, tests, plotting style reuse, and how to interpret your dataset and timeout.
+
+PROMPT FOR CODING AGENT
+
+You are a coding agent implementing a full, test-driven Python project in:
+
+C:\ai\behavior_prediction
+
+The goal is to build a sequence-modeling pipeline that predicts mouse licking behavior across trials and sessions using a two-stage gated process per trial, and then evaluates “how predictable session curve shapes are” from previous sessions and initial weight.
+
+1) Data location and required dataset inspection
+Raw event data is stored as .pkl files in:
+
+C:\ai\behavior_prediction\q_model_data
+
+First, inspect several .pkl files to determine their internal structure (keys, nested objects, event arrays, per-trial fields, per-session metadata, mouse/session identifiers). Document the discovered schema in a short markdown file DATA_SCHEMA.md at project root.
+
+Do not assume schema before inspecting.
+
+2) Behavioral task definition (must be encoded exactly)
+Each trial has:
+
+quiet window: 2 seconds
+
+stimulus delivered immediately after quiet window only if no spontaneous lick
+
+response window: 2 seconds (lick here is response lick)
+
+consumption window: 5 seconds (reward delivery if hit)
+
+ITI: variable around 4 seconds on average
+
+timeout/punishment: when false alarm occurs, add 5 seconds (binary flag per trial is enough, but if duration exists in data, preserve it)
+
+Event definitions:
+
+spontaneous lick outcome for a trial: mouse licks at least once during quiet window (binary)
+
+if spontaneous happens: trial becomes “spontaneous”, stimulus presentation is aborted, there is no response stage label for that trial
+
+otherwise (no spontaneous): stimulus is delivered and mouse may lick during response window (binary)
+
+hit: response lick on go
+
+false alarm: response lick on nogo
+
+Your modeling target is the dynamics of three conditional probabilities over trials in a session:
+
+p_spont(t) = P(spontaneous lick in quiet window)
+
+p_go(t) = P(response lick | no spontaneous, go stimulus)
+
+p_nogo(t) = P(response lick | no spontaneous, nogo stimulus)
+
+3) Modeling approach
+Implement a GRU-based sequence model that outputs three probabilities per trial:
+
+p_spont(t), p_go(t), p_nogo(t)
+
+Use a gated likelihood consistent with the task:
+
+If spont=1: only the spont Bernoulli term applies
+
+If spont=0: include spont=0 Bernoulli term + response Bernoulli term using p_go or p_nogo according to stimulus
+
+Loss must correctly ignore response labels when spont=1.
+
+Implement three feature regimes for predictability analysis:
+
+Regime A (pre-session only): only scheduled stimulus, trial index features, initial weight, and context from previous sessions (no within-session outcomes, no lick history)
+
+Regime B (online exogenous): add reward/timeout history, cumulative water, derived effective weight (no lick history)
+
+Regime C (full autoregressive, optional but recommended): add past licks (spont and response as available) and outcomes
+
+The key scientific output is predictability of curves from previous sessions + initial weight (Regime A), plus upper bounds (Regime B/C).
+
+4) Weight / thirst proxy features
+Each session has an initial weight measurement (proxy for thirst). Create:
+
+cumulative_water_t = cumulative sum of rewarded water amount
+
+effective_weight_t = initial_weight - alpha * cumulative_water_t
+alpha should be configurable; default alpha=1.0.
+
+5) Evaluation outputs
+Compute and save:
+
+trial-level metrics: gated negative log-likelihood (NLL), Brier score, calibration curves
+
+curve-level metrics: compare predicted vs empirical curves for p_spont, p_go, p_nogo
+
+empirical curves computed from event sequences using the same smoothing method used in the Q-model visualizations
+
+“predictability vs revealed trials” analysis:
+
+for regimes where past licks are inputs (Regime C), evaluate performance as a function of prefix length m where the first m trials’ true licks are revealed, then roll out
+
+for Regime A/B, verify prefix length has no effect (sanity test)
+
+Use leakage-safe splits:
+
+primary: forward-chaining within each mouse (train earlier sessions, validate next, test last)
+
+secondary: leave-one-mouse-out (optional)
+
+6) Plotting style requirement (critical)
+All visualizations must use the exact style and color palette of:
+
+visualize_sampled_data_q_model.py
+
+Do not invent new colors or styles. Factor the style into a single importable module, e.g. src/licking_modeling/viz/style.py, which imports or reuses the palette/rcParams from visualize_sampled_data_q_model.py so all plots match existing figures.
+
+Produce QC plots for every major step (data loading, label creation, weight dynamics, splits, training curves, per-session curve overlays, calibration, predictability plots). All plots saved to a run directory.
+
+7) Code standards and project structure
+Python package under src/licking_modeling/
+
+snake_case everywhere
+
+PEP8
+
+each .py file starts with a descriptive module header docstring
+
+type hints and docstrings for public functions
+
+comments start with lower-case
+
+deterministic and reproducible: fixed RNG seeds, deterministic preprocessing
+
+minimal refactors and avoid unnecessary copies
+
+implement minimal meaningful pytest tests for every module
+
+include a small synthetic-data generator for gated trials and a test that the GRU can overfit it (smoke test for correctness)
+
+Create scripts in scripts/:
+
+01_inspect_and_build_dataset.py (load pkl, create canonical dataset, save to processed format)
+
+02_dataset_qc.py (QC plots)
+
+03_train_gru.py (train on chosen regime)
+
+04_evaluate_and_plot.py (all eval + plots)
+
+Create a config system (config.py or yaml) for paths, regimes, seeds, hyperparams.
+
+8) Testing requirements
+Use pytest. At minimum include tests for:
+
+schema/loader: required keys, lengths, binary constraints
+
+label logic: resp_lick undefined when spont=1, hit/fa definitions correct
+
+weight dynamics: monotonicity and small hand-checked example
+
+gated loss: matches manual calculations, ignores response when spont=1
+
+batching/padding: masks correct
+
+training smoke: loss decreases on synthetic data, deterministic given seed
+
+style: palette keys exist, style applies
+
+All tests must pass locally.
+
+9) Outputs and documentation
+Write:
+
+README.md with setup, how to run scripts, expected outputs
+
+DATA_SCHEMA.md describing pkl structure discovered
+
+DEV_LOG.md tracking key implementation steps, refactors, and tests added
+
+Save artifacts per run under:
+C:\ai\behavior_prediction\runs\YYYYMMDD_HHMMSS_<tag>\
+including configs, metrics json/csv, and figures.
+
+10) Implementation order
+Work in this order:
+
+inspect pkls, write DATA_SCHEMA.md, implement loader to canonical session format
+
+implement label creation and QC plots
+
+implement weight dynamics features + tests + QC plots
+
+implement splits + visualization of split map
+
+implement empirical curve computation + smoothing matching existing Q-model plots
+
+implement baselines (mean-curve and logistic regression)
+
+implement GRU model + gated loss + training loop + smoke tests
+
+run training on real data (small hyperparams), generate evaluation plots
+
+add predictability vs prefix-length analysis (especially for Regime C)
+
+finalize docs
+
+Proceed to implement now in C:\ai\behavior_prediction and ensure everything runs end-to-end.

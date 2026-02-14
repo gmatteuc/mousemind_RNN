@@ -1,0 +1,45 @@
+# === Data (raw and processed) ===
+q_model_data/
+processed_data/
+synthetic_q_data/
+
+# === MouseMind-Q codebase (separate project) ===
+mousemind-q_codebase/
+
+# === Model outputs, checkpoints, and run artifacts ===
+runs/
+*.pt
+*.pkl
+
+# === Python ===
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+*.egg
+dist/
+build/
+*.so
+
+# === Virtual environment ===
+venv/
+.venv/
+env/
+
+# === IDE / Editor ===
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# === OS ===
+.DS_Store
+Thumbs.db
+nul
+
+# === Jupyter ===
+.ipynb_checkpoints/
+
+# === Claude Code ===
+.claude/
